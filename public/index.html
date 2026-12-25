@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guardian Agent - Live</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap">
+  <div class="title"><h1>Secret Leak Guardian</h1><span id="conn" class="conn">menyambung…</span></div>
+  <p>Push masuk dipindai, insiden dimintakan izin bila perlu, lalu dilelang ke responder. <span id="mode"></span></p>
+  <div class="kpi" id="kpi"></div>
+</div></header>
+
+<div class="bar" id="demoBar" hidden><div class="wrap ctl">
+  <b>Mode demo</b>
+  <button class="pri" data-run="push">Push key ke web-toko (prod)</button>
+  <button data-run="burst">5 push sekaligus</button>
+  <button data-run="aman">Push key contoh</button>
+  <span id="note" role="status"></span>
+</div></div>
+
+<main class="wrap">
+  <div class="grid">
+    <section class="panel">
+      <h2>Agen dan pesan <small>titik bergerak = pesan FIPA-ACL</small></h2>
+      <div id="stage">
+        <svg id="wires" aria-hidden="true"></svg>
+        <div class="node" id="n-scanner"><h3>Scanner</h3><div id="commits" class="mono">Menunggu push…</div></div>
+        <div class="node" id="n-coordinator"><h3>Coordinator <em>CNP Vickrey</em></h3><div id="auction" class="mono">Belum ada lelang</div></div>
+        <div class="node" id="n-human"><h3>Manusia <em>prod / shared</em></h3><div id="waiting">Tidak ada permintaan izin</div></div>
+        <div class="node" id="n-evaluator"><h3>Evaluator</h3><div id="checking">Belum ada PR untuk diperiksa</div></div>
+        <div id="resps"></div>
+        <svg id="dots" aria-hidden="true"></svg>
+      </div>
+      <div class="legend" id="legend"></div>
+    </section>
+    <section class="panel">
+      <h2>Insiden <small id="incCount"></small></h2>
+      <div id="incs"></div>
+    </section>
+  </div>
+  <section class="panel log"><h2>Jejak pesan <small>terbaru di atas</small></h2><div id="log" class="mono"></div></section>
+</main>
+<footer class="wrap"><a href="/simulasi/">Buka simulator dan eksperimen A–E</a></footer>
+<script src="app.js"></script>
+</body>
+</html>

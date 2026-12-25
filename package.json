@@ -1,0 +1,29 @@
+{
+  "name": "secret-leak-guardian",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sistem multi agen pendeteksi kebocoran secret dengan Contract Net dan persetujuan manusia",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "demo": "node src/server.js --demo",
+    "demo:push": "node scripts/demo.js push",
+    "demo:burst": "node scripts/demo.js burst",
+    "demo:aman": "node scripts/demo.js aman",
+    "tunnel": "cloudflared tunnel --url http://localhost:3001",
+    "push:uji": "node scripts/push-uji.js",
+    "push:replan": "node scripts/push-uji.js ganda",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@octokit/rest": "^22.0.1",
+    "better-sqlite3": "^13.2.0",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "grammy": "^1.48.0",
+    "ws": "^8.23.4"
+  }
+}
