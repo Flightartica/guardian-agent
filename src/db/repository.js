@@ -106,6 +106,34 @@ class Repository {
     return this.db.prepare(`SELECT * FROM telegram_messages WHERE state NOT IN (${CLOSED_SQL})`).all();
   }
 
+  addBillingSnapshot({ projectId, provider, costValue, capturedAt }) {
+    const info = this.db.prepare(
+      'INSERT INTO billing_snapshots (project_id, provider, cost_value, captured_at) VALUES (?, ?, ?, ?)'
+    ).run(projectId, provider, costValue, capturedAt);
+    return {
+      id: Number(info.lastInsertRowid),
+      project_id: projectId,
+      provider,
+      cost_value: costValue,
+      captured_at: capturedAt,
+    };
+  }
+  billingSnapshots(projectId) {
+    return this.db.prepare(
+      'SELECT id, project_id, provider, cost_value, captured_at FROM billing_snapshots WHERE project_id = ? ORDER BY captured_at ASC, id ASC'
+    ).all(projectId);
+  }
+  latestBillingAlert(projectId) {
+    const row = this.db.prepare(`
+      SELECT MAX(CAST(json_extract(payload_json, '$.snapshotId') AS INTEGER)) AS snapshotId
+      FROM agent_messages
+      WHERE sender = 'billing'
+        AND performative = 'ALERT'
+        AND json_extract(payload_json, '$.projectId') = ?
+    `).get(projectId);
+    return row?.snapshotId ?? null;
+  }
+
   stats() {
     const row = this.db.prepare(`SELECT COUNT(*) AS total,
       SUM(status NOT IN (${CLOSED_SQL})) AS terbuka,
