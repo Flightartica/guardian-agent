@@ -17,7 +17,8 @@ function createApp(config) {
   const github = config.github ? new GitHubApi(config.github) : null;
   // Aksi nyata hanya jika dimatikan secara tegas (DRY_RUN=false), dan hanya untuk repo di GITHUB_REPO.
   const actions = config.dryRun === false && github ? new SecretResponder({ github, repo, key: config.fingerprintKey, projectId: config.github.project.id, ...config.actionOptions }) : null;
-  const coordinator = new CoordinatorAgent(repo, config, actions);
+  const cloudActions = config.cloud ? { cloud: config.cloud, dryRun: config.dryRun, onLog: config.onLog } : null;
+  const coordinator = new CoordinatorAgent(repo, config, actions, cloudActions);
   const app = express();
   const server = http.createServer(app);
   app.disable('x-powered-by');

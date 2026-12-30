@@ -26,15 +26,15 @@ CREATE TABLE IF NOT EXISTS incidents (
   priority INTEGER NOT NULL,
   status TEXT NOT NULL,
   detected_by TEXT NOT NULL,
-  rule TEXT NOT NULL,
+  rule TEXT,
   label TEXT NOT NULL,
   work INTEGER NOT NULL,
-  file_path TEXT NOT NULL,
-  line INTEGER NOT NULL,
-  secret_masked TEXT NOT NULL,
-  fingerprint TEXT NOT NULL,
-  commit_sha TEXT NOT NULL,
-  author TEXT NOT NULL,
+  file_path TEXT,
+  line INTEGER,
+  secret_masked TEXT,
+  fingerprint TEXT,
+  commit_sha TEXT,
+  author TEXT,
   needs_approval INTEGER NOT NULL,
   responder_id TEXT,
   payment REAL,
@@ -85,3 +85,12 @@ CREATE TABLE IF NOT EXISTS approvals (
   decided_at INTEGER,
   real INTEGER NOT NULL DEFAULT 0 -- 1 hanya jika pemberi izin melihat bahwa aksinya nyata
 );
+
+CREATE TABLE IF NOT EXISTS billing_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  provider TEXT NOT NULL,
+  cost_value REAL NOT NULL,
+  captured_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_billing_snapshots_project ON billing_snapshots (project_id, captured_at);
