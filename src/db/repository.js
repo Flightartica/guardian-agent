@@ -4,6 +4,8 @@ const Database = require('better-sqlite3');
 
 const CLOSED = ['simulasi_selesai', 'ditolak', 'selesai'];
 const CLOSED_SQL = CLOSED.map(s => `'${s}'`).join(', ');
+const CLOUD_CLOSED = ['selesai', 'simulasi_selesai', 'ditolak', 'gagal'];
+const CLOUD_CLOSED_SQL = CLOUD_CLOSED.map(s => `'${s}'`).join(', ');
 const UPDATABLE = new Set(['status', 'responder_id', 'payment', 'approved_at', 'started_at', 'finished_at',
   'dry_run', 'fix_sha', 'pr_url', 'issue_url', 'note',
   'verified_at', 'merged_at', 'rotated_at']);
@@ -132,6 +134,17 @@ class Repository {
         AND json_extract(payload_json, '$.projectId') = ?
     `).get(projectId);
     return row?.snapshotId ?? null;
+  }
+  openCloudCostParent(projectId) {
+    return this.db.prepare(`SELECT * FROM incidents
+      WHERE project_id = ? AND kind = 'cloud_cost' AND parent_id IS NULL
+      AND status NOT IN (${CLOUD_CLOSED_SQL}) LIMIT 1`).get(projectId);
+  }
+  openChildForInstance(projectId, instanceId) {
+    const prefix = `instance:${instanceId} |`;
+    return this.db.prepare(`SELECT * FROM incidents
+      WHERE project_id = ? AND kind = 'cloud_cost' AND substr(note, 1, ?) = ?
+      AND status NOT IN (${CLOUD_CLOSED_SQL}) LIMIT 1`).get(projectId, prefix.length, prefix);
   }
 
   stats() {

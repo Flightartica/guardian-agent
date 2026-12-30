@@ -13,8 +13,8 @@ async function findIdleInstances(cloud, projectRepoFullName) {
   );
 }
 
-function planResponse(instance) {
-  return instance.tags?.env === 'prod' ? 'butuh_izin' : 'stop_idle';
+function planResponse(instance, { allowProd = false } = {}) {
+  return instance.tags?.env === 'prod' && !allowProd ? 'butuh_izin' : 'stop_idle';
 }
 
 function buildSnapshotDescription(incident) {
@@ -23,19 +23,30 @@ function buildSnapshotDescription(incident) {
     : 'guardian snapshot sebelum stop';
 }
 
-async function runResponse({ cloud, incident, dryRun = true, onLog = () => {} }) {
+async function runResponse({
+  cloud,
+  incident,
+  dryRun = true,
+  instanceIds,
+  allowProd = false,
+  onLog = () => {},
+}) {
   const projectRepoFullName = incident?.repo_full_name ?? incident?.repo;
   if (!projectRepoFullName) {
     throw new Error('incident harus memuat repo_full_name atau repo');
   }
 
-  const idleInstances = await findIdleInstances(cloud, projectRepoFullName);
+  let idleInstances = await findIdleInstances(cloud, projectRepoFullName);
+  if (Array.isArray(instanceIds)) {
+    const allowedIds = new Set(instanceIds);
+    idleInstances = idleInstances.filter((inst) => allowedIds.has(inst.instanceId));
+  }
   const description = buildSnapshotDescription(incident);
   const results = [];
 
   for (const instance of idleInstances) {
     const { instanceId, state } = instance;
-    const plan = planResponse(instance);
+    const plan = planResponse(instance, { allowProd });
 
     let result;
     if (plan === 'butuh_izin') {

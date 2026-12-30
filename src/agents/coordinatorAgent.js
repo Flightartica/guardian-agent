@@ -3,15 +3,24 @@ const { scanFiles } = require('./scannerAgent');
 const { ResponderAgent } = require('./responderAgent');
 const { priorityOf, needsApproval } = require('../core/priority');
 const { runAuction } = require('../core/cnp');
+const { runResponse: defaultRunCloudResponse } = require('./cloudResponder');
 
 const round = n => Math.round(n * 10) / 10;
+const isCloudKind = kind => kind === 'idle' || kind === 'cloud_cost';
+const extractInstanceId = note => {
+  const m = /^instance:([^\s|]+)\s*\|/.exec(note || '');
+  return m ? m[1] : null;
+};
 
 // Event: 'message', 'incident', 'responders', 'commit'.
 class CoordinatorAgent extends EventEmitter {
   // actions: SecretResponder untuk aksi nyata, atau null selama DRY_RUN.
-  constructor(repo, config, actions = null) {
+  // cloudActions: { cloud, runResponse?, onLog? } untuk insiden cloud_cost, atau null jika adapter cloud nonaktif.
+  constructor(repo, config, actions = null, cloudActions = null) {
     super();
     this.actions = actions;
+    this.cloudActions = cloudActions;
+    this.onLog = config.onLog || (() => {});
     this.evaluator = null; // dipasang oleh EvaluatorAgent.start()
     this.stopped = false;
     this.repo = repo;
@@ -123,7 +132,72 @@ class CoordinatorAgent extends EventEmitter {
     return true;
   }
 
-  canActForReal(incident) { return this.actions !== null && incident.project_id === this.actions.projectId; }
+  // Menghubungkan sendMessage dari billingAgent agar ALERT hanya dicatat sekali di agent_messages.
+  billingSender(onLog = this.onLog) {
+    return (msg) => {
+      const saved = this.repo.addMessage(msg);
+      this.emit('message', saved);
+      try {
+        return this.handleBillingAlert(saved);
+      } catch (err) {
+        onLog(`Gagal memproses ALERT billing: ${err.message}`);
+        throw err;
+      }
+    };
+  }
+
+  // Membuat insiden cloud_cost dari pesan ALERT billing yang sudah disimpan oleh billingSender.
+  // Tidak menulis ALERT kedua ke agent_messages.
+  handleBillingAlert(msg) {
+    const payload = msg?.payload || {};
+    if (!this.cloudActions) {
+      this.onLog(`ALERT billing untuk ${payload.projectId ?? 'tidak diketahui'} dilewati: adapter cloud tidak aktif`);
+      return { status: 'cloud_tidak_aktif' };
+    }
+    const project = this.repo.project(payload.projectId);
+    if (!project) return { status: 'repo_tidak_terdaftar' };
+
+    const now = msg.at ?? Date.now();
+    const approval = needsApproval(project);
+    const note = `Biaya ${payload.costValue} (baseline ${payload.baseline}, ambang ${payload.threshold}, snapshot #${payload.snapshotId})`;
+
+    const incident = this.repo.transaction(() => {
+      if (this.repo.openCloudCostParent(project.id)) return null;
+      const created = this.repo.createIncident({
+        project_id: project.id,
+        kind: 'cloud_cost',
+        priority: priorityOf('cloud_cost'),
+        status: approval ? 'menunggu_izin' : 'siap',
+        detected_by: 'Billing',
+        rule: null,
+        label: 'Lonjakan Biaya Cloud',
+        work: 2,
+        file_path: null,
+        line: null,
+        secret_masked: null,
+        fingerprint: null,
+        commit_sha: null,
+        author: null,
+        needs_approval: approval ? 1 : 0,
+        note,
+        received_at: payload.capturedAt ?? now,
+        created_at: now,
+      });
+      if (approval) this.repo.requestApproval(created.id, now);
+      return created;
+    });
+
+    if (!incident) return { status: 'duplikat' };
+    this.emit('incident', incident);
+    if (incident.needs_approval) this.send(incident.id, 'coordinator', 'human', 'REQUEST', { env: project.env, shared: project.shared });
+    this.dispatch();
+    return { status: 'diproses', incidentId: incident.id };
+  }
+
+  canActForReal(incident) {
+    if (isCloudKind(incident.kind)) return this.cloudActions !== null && this.cloudActions.dryRun === false;
+    return this.actions !== null && incident.project_id === this.actions.projectId;
+  }
   // Izin yang diberikan saat dry-run tidak pernah berlaku untuk aksi nyata.
   actsForReal(incident) {
     return this.canActForReal(incident) && (!incident.needs_approval || this.repo.approval(incident.id)?.real === 1);
@@ -156,7 +230,7 @@ class CoordinatorAgent extends EventEmitter {
     if (incident.needs_approval && this.repo.approval(incident.id)?.decision !== 'approved') {
       throw new Error(`Insiden #${incident.id} belum disetujui manusia`);
     }
-    const type = incident.kind === 'idle' ? 'cloud' : 'secret';
+    const type = isCloudKind(incident.kind) ? 'cloud' : 'secret';
     for (const r of this.responders) this.send(incident.id, 'coordinator', r.id, 'CFP', { work: incident.work });
     const { bids, refused, winner, payment } = runAuction(this.responders.map(r => r.participant(type)), incident.work);
     for (const id of refused) this.send(incident.id, id, 'coordinator', 'REFUSE', { reason: 'antrean penuh' });
@@ -178,17 +252,125 @@ class CoordinatorAgent extends EventEmitter {
   }
   async execute(agent, task) {
     const incident = this.repo.incident(task.incidentId);
+    if (incident.kind === 'cloud_cost') {
+      return await this.executeCloudCost(incident);
+    }
     if (this.actsForReal(incident)) return { ...await this.actions.handle(incident.id), dry_run: 0 };
     return await agent.simulate(task) ? { status: 'simulasi_selesai', dry_run: 1 } : null;
   }
+  async executeCloudCost(incident) {
+    if (!this.cloudActions) {
+      this.onLog(`Insiden #${incident.id} dilewati: adapter cloud tidak aktif`);
+      return { status: 'gagal', dry_run: 1, note: 'Adapter cloud tidak aktif' };
+    }
+    const project = this.repo.project(incident.project_id);
+    const real = this.actsForReal(incident);
+    const targetInstanceId = extractInstanceId(incident.note);
+    const instanceIds = targetInstanceId ? [targetInstanceId] : undefined;
+    const approval = this.repo.approval(incident.id);
+    const allowProd =
+      real &&
+      Boolean(targetInstanceId) &&
+      incident.needs_approval === 1 &&
+      approval?.decision === 'approved' &&
+      approval?.real === 1;
+
+    const runner = this.cloudActions.runResponse || defaultRunCloudResponse;
+    const results = await runner({
+      cloud: this.cloudActions.cloud,
+      incident: { ...incident, repo_full_name: project.repo_full_name },
+      dryRun: !real,
+      instanceIds,
+      allowProd,
+      onLog: this.cloudActions.onLog || this.onLog,
+    });
+
+    const spawned = [];
+    const prodNotes = [];
+    const needApprovalItems = results.filter(r => r.action === 'butuh_izin');
+    if (needApprovalItems.length) {
+      const now = Date.now();
+      this.repo.transaction(() => {
+        for (const item of needApprovalItems) {
+          const existing = this.repo.openChildForInstance(project.id, item.instanceId);
+          if (existing) {
+            if (existing.id === incident.id) continue;
+            prodNotes.push(`${item.instanceId} (menunggu izin #${existing.id})`);
+            continue;
+          }
+          const child = this.repo.createIncident({
+            project_id: project.id,
+            kind: 'cloud_cost',
+            priority: priorityOf('cloud_cost'),
+            status: 'menunggu_izin',
+            detected_by: 'CloudResponder',
+            rule: null,
+            label: 'Izin Instance Prod Idle',
+            work: 1,
+            file_path: null,
+            line: null,
+            secret_masked: null,
+            fingerprint: null,
+            commit_sha: null,
+            author: null,
+            needs_approval: 1,
+            note: `instance:${item.instanceId} | Izin penghentian instance prod (dari insiden #${incident.id})`,
+            parent_id: incident.id,
+            depth: incident.depth + 1,
+            received_at: now,
+            created_at: now,
+          });
+          this.repo.requestApproval(child.id, now);
+          spawned.push(child);
+          prodNotes.push(`${item.instanceId} (insiden #${child.id})`);
+        }
+      });
+      for (const child of spawned) {
+        this.emit('incident', child);
+        this.send(child.id, 'coordinator', 'human', 'REQUEST', { env: 'prod', instanceId: extractInstanceId(child.note) });
+      }
+    }
+
+    if (!real) {
+      const dryIds = results.filter(r => r.action === 'dry_run').map(r => r.instanceId);
+      const selfProd = Boolean(targetInstanceId) && results.some(r => r.instanceId === targetInstanceId && r.action === 'butuh_izin');
+      const parts = [];
+      if (dryIds.length) parts.push(`Dry-run: akan menghentikan ${dryIds.join(', ')}`);
+      if (selfProd) parts.push(`Dry-run: instance prod ${targetInstanceId} akan dihentikan setelah izin nyata`);
+      if (prodNotes.length) parts.push(`Perlu izin prod: ${prodNotes.join(', ')}`);
+      if (!parts.length) parts.push('Dry-run: tidak ada instance idle yang cocok');
+      return { status: 'simulasi_selesai', dry_run: 1, note: parts.join('. ') };
+    }
+
+    const failures = results.filter(r => r.action === 'gagal_snapshot' || r.action === 'gagal_stop' || r.action === 'gagal_verifikasi');
+    const stoppedIds = results.filter(r => r.action === 'stopped').map(r => r.instanceId);
+    const parts = [];
+    if (stoppedIds.length) parts.push(`Dihentikan: ${stoppedIds.join(', ')}`);
+    if (prodNotes.length) parts.push(`Perlu izin prod: ${prodNotes.join(', ')}`);
+    if (failures.length) {
+      parts.push(...failures.map(f => `${f.instanceId}: ${f.action}${f.error ? ` (${f.error})` : ''}`));
+      return { status: 'gagal', dry_run: 0, note: parts.join('. ') };
+    }
+    if (!parts.length) parts.push('Tidak ada instance idle yang cocok');
+    return { status: 'selesai', dry_run: 0, note: parts.join('. ') };
+  }
   finished(agent, task, result) {
     const verify = result.status === 'menunggu_merge' && this.evaluator;
-    const incident = this.update(task.incidentId, { ...result, ...(verify && { status: 'verifikasi' }), finished_at: Date.now() });
+    const prev = this.repo.incident(task.incidentId);
+    const isCloud = prev.kind === 'cloud_cost';
+    let patch = result;
+    if (isCloud && result.note !== undefined) {
+      const targetInstanceId = extractInstanceId(prev.note);
+      if (targetInstanceId && !extractInstanceId(result.note)) {
+        patch = { ...result, note: `instance:${targetInstanceId} | ${result.note}` };
+      }
+    }
+    const incident = this.update(task.incidentId, { ...patch, ...(verify && { status: 'verifikasi' }), finished_at: Date.now() });
     this.send(incident.id, agent.id, 'coordinator', incident.status === 'gagal' ? 'FAILURE' : 'INFORM', result.dry_run
-      ? { dryRun: true, action: 'PR rotasi kredensial (belum dibuat)' }
+      ? { dryRun: true, action: isCloud ? 'snapshot & stop instance idle (belum dilakukan)' : 'PR rotasi kredensial (belum dibuat)', ...(isCloud && incident.note && { note: incident.note }) }
       : { ...(incident.pr_url && { pr: incident.pr_url }), ...(incident.issue_url && { issue: incident.issue_url }), ...(incident.note && { note: incident.note }) });
     if (verify) this.send(incident.id, 'coordinator', 'evaluator', 'REQUEST', { periksa: 'branch PR' });
-    if (!result.dry_run) this.evaluator?.wake();
+    if (!result.dry_run && !isCloud) this.evaluator?.wake();
     this.emit('responders', this.views());
     this.dispatch();
   }

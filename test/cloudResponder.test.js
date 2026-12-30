@@ -234,3 +234,54 @@ test('instance dengan tag project proyek lain tidak disentuh sama sekali', async
   assert.equal(cloud.counts.snapshotCalls, 0);
   assert.equal(cloud.counts.stopCalls, 0);
 });
+
+test('opsi instanceIds memfilter hanya instance yang diminta', async () => {
+  const cloud = makeFakeCloud({
+    instances: [
+      { instanceId: 'i-target', state: 'running', tags: { project: 'demo/app-dev', idle: 'true', env: 'dev' } },
+      { instanceId: 'i-skip', state: 'running', tags: { project: 'demo/app-dev', idle: 'true', env: 'dev' } },
+    ],
+    afterStopStates: { 'i-target': 'stopped' },
+    snapshotResult: ['snap-target'],
+  });
+
+  const results = await runResponse({
+    cloud,
+    incident: INCIDENT,
+    dryRun: false,
+    instanceIds: ['i-target'],
+  });
+  assert.equal(results.length, 1);
+  assert.equal(results[0].instanceId, 'i-target');
+  assert.equal(results[0].action, 'stopped');
+  assert.equal(cloud.counts.snapshotCalls, 1);
+  assert.equal(cloud.counts.stopCalls, 1);
+});
+
+test('opsi allowProd true mengizinkan stop instance env=prod, default tetap butuh_izin', async () => {
+  const prodInstance = {
+    instanceId: 'i-prod-ok',
+    state: 'running',
+    tags: { project: 'demo/app-dev', idle: 'true', env: 'prod' },
+  };
+  const cloudDefault = makeFakeCloud({ instances: [prodInstance] });
+  const rDefault = await runResponse({ cloud: cloudDefault, incident: INCIDENT, dryRun: false });
+  assert.equal(rDefault[0].action, 'butuh_izin');
+  assert.equal(cloudDefault.counts.stopCalls, 0);
+
+  const cloudAllowed = makeFakeCloud({
+    instances: [prodInstance],
+    afterStopStates: { 'i-prod-ok': 'stopped' },
+    snapshotResult: ['snap-prod'],
+  });
+  const rAllowed = await runResponse({
+    cloud: cloudAllowed,
+    incident: INCIDENT,
+    dryRun: false,
+    instanceIds: ['i-prod-ok'],
+    allowProd: true,
+  });
+  assert.equal(rAllowed[0].action, 'stopped');
+  assert.equal(cloudAllowed.counts.snapshotCalls, 1);
+  assert.equal(cloudAllowed.counts.stopCalls, 1);
+});

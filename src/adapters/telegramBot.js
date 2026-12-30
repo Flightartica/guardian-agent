@@ -15,10 +15,23 @@ function stateOf(incident, real) {
 function render(incident, project, approval, real) {
   const by = approval?.decided_by ? ` oleh ${approval.decided_by}` : '';
   const approved = approval ? `disetujui${by}` : 'tanpa perlu izin';
+  const isCloud = incident.kind === 'cloud_cost';
   const title = { menunggu_izin: 'menunggu izin', menunggu_izin_nyata: 'menunggu izin', ditangani: `${approved}, sedang ditangani`,
     simulasi_selesai: `${approved}, dry-run selesai`, ditolak: `ditolak${by}, tangani manual`,
     menunggu_merge: `${approved}, menunggu merge & rotasi`, perlu_manual: `${approved}, perlu diperbaiki manual`,
-    gagal: `${approved}, aksi gagal`, menunggu_rotasi: 'kode sudah bersih, menunggu rotasi key', selesai: 'selesai, key sudah dirotasi' }[stateOf(incident, real)];
+    gagal: `${approved}, aksi gagal`, menunggu_rotasi: 'kode sudah bersih, menunggu rotasi key',
+    selesai: isCloud ? 'selesai, instance idle sudah ditangani' : 'selesai, key sudah dirotasi' }[stateOf(incident, real)];
+  if (isCloud) {
+    return [
+      `Insiden #${incident.id}: ${title}`, '',
+      `${incident.label} di ${project.repo_full_name} (${project.env}${project.shared ? ', shared' : ''})`,
+      ...(incident.note ? [short(incident.note)] : []),
+      ...(incident.status === 'menunggu_izin' ? ['', real
+        ? 'Jika disetujui, responder membuat snapshot volume lalu menghentikan instance idle.'
+        : 'Jika disetujui, insiden dilelang ke cloud responder. Aksi masih dry-run: tidak ada instance yang dihentikan.'] : []),
+      ...(RESULTS.includes(incident.status) ? ['', ...resultLines(incident)] : [])
+    ].join('\n');
+  }
   return [
     `Insiden #${incident.id}: ${title}`, '',
     `${incident.label} di ${project.repo_full_name} (${project.env}${project.shared ? ', shared' : ''})`,
@@ -36,6 +49,12 @@ function render(incident, project, approval, real) {
 const who = ctx => `${ctx.from.first_name} (Telegram ${ctx.from.id})`;
 
 function resultLines(incident) {
+  if (incident.kind === 'cloud_cost') {
+    return [
+      incident.note,
+      incident.status === 'gagal' ? 'Dicoba lagi saat server dijalankan ulang.' : null,
+    ].filter(Boolean);
+  }
   return [incident.pr_url && `PR: ${incident.pr_url}`, incident.issue_url && `Issue: ${incident.issue_url}`, incident.note,
     incident.status === 'gagal' ? 'Dicoba lagi saat server dijalankan ulang.'
       : incident.status === 'menunggu_rotasi' ? 'Cabut key lama di layanan asalnya dan buat yang baru, lalu tekan tombol di bawah.'
@@ -192,4 +211,4 @@ class TelegramBot {
   }
 }
 
-module.exports = { TelegramBot };
+module.exports = { TelegramBot, render, resultLines };
